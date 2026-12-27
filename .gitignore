@@ -1,0 +1,7 @@
+.godot/
+build/
+*.keystore
+*.jks
+*.import
+__pycache__/
+.DS_Store
