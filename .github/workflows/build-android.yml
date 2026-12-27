@@ -1,0 +1,83 @@
+name: Build Android APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Godot 4.3 and Android export templates
+        run: |
+          mkdir -p "$HOME/.cache/godot43" "$HOME/.local/share/godot/export_templates/4.3.stable" "$HOME/.config/godot"
+          curl -fL --silent --show-error -o "$HOME/.cache/godot43/godot.zip" \
+            https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip
+          unzip -q "$HOME/.cache/godot43/godot.zip" -d "$HOME/.cache/godot43"
+          chmod +x "$HOME/.cache/godot43/Godot_v4.3-stable_linux.x86_64"
+          curl -fL --silent --show-error -o "$HOME/.cache/godot43/templates.tpz" \
+            https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz
+          unzip -q -j "$HOME/.cache/godot43/templates.tpz" \
+            "templates/android_debug.apk" "templates/android_release.apk" "templates/version.txt" \
+            -d "$HOME/.local/share/godot/export_templates/4.3.stable"
+
+      - name: Create debug keystore and configure Godot Android export
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          cat > "$HOME/.config/godot/editor_settings-4.3.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Import and export Riverborn Android APK
+        run: |
+          mkdir -p build
+          "$HOME/.cache/godot43/Godot_v4.3-stable_linux.x86_64" --headless --path . --import
+          "$HOME/.cache/godot43/Godot_v4.3-stable_linux.x86_64" --headless --path . --export-debug "Android" build/riverborn-debug.apk
+          ls -lh build/riverborn-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: riverborn-debug-apk
+          path: build/riverborn-debug.apk
+
+      - name: Publish APK to GitHub Release (if triggered by tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" build/riverborn-debug.apk --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" build/riverborn-debug.apk \
+              --title "Riverborn ${GITHUB_REF_NAME} (Android APK)" \
+              --notes "Portrait Android prototype of **Riverborn**, built with Godot 4.3.stable (arm64-v8a, fully offline, zero permissions requested)." \
+              --latest
+          fi
